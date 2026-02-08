@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>MMA TRAINER: MILITARY GRADE</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.11.0"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/posenet@2.2.2"></script>
+    
+    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --hud-color: #00ff41;
+            --alert-color: #ff3333;
+            --bg-color: #000000;
+            --panel-bg: rgba(0, 20, 0, 0.85);
+        }
+
+        body {
+            margin: 0;
+            background-color: var(--bg-color);
+            color: var(--hud-color);
+            font-family: 'Share Tech Mono', monospace;
+            overflow: hidden;
+            height: 100vh;
+            user-select: none;
+        }
+
+        /* --- VISUAL LAYERS --- */
+        #viewport { position: relative; width: 100vw; height: 100vh; }
+        
+        video {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            object-fit: cover; transform: scaleX(-1);
+            filter: grayscale(100%) contrast(1.2) brightness(0.7); /* מראה מצלמת אבטחה */
+            opacity: 0.6;
+        }
+
+        /* רשת טקטית על המסך */
+        .grid-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: 
+                linear-gradient(rgba(0, 255, 65, 0.1) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(0, 255, 65, 0.1) 1px, transparent 1px);
+            background-size: 50px 50px;
+            pointer-events: none; z-index: 1;
+        }
+
+        canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; transform: scaleX(-1); z-index: 2; }
+
+        /* --- HUD ELEMENTS --- */
+        #hud-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 10; pointer-events: none;
+            display: flex; flex-direction: column; justify-content: space-between;
+        }
+
+        .top-panel {
+            display: flex; justify-content: space-between; padding: 15px;
+            background: linear-gradient(180deg, black, transparent);
+        }
+
+        .data-block {
+            border: 1px solid var(--hud-color);
+            padding: 5px 15px;
+            background: var(--panel-bg);
+            box-shadow: 0 0 10px rgba(0, 255, 65, 0.2);
+        }
+
+        .data-label { font-size: 0.7rem; opacity: 0.7; }
+        .data-val { font-size: 1.5rem; font-weight: bold; }
+
+        #timer-box { border-color: white; color: white; }
+        .rest-mode { border-color: var(--alert-color) !important; color: var(--alert-color) !important; }
+
+        .center-reticle {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 200px; height: 200px;
+            border: 1px dashed rgba(0, 255, 65, 0.3);
+            border-radius: 50%;
+            display: flex; justify-content: center; align-items: center;
+        }
+
+        #status-msg {
+            font-size: 2rem; text-transform: uppercase;
+            text-shadow: 0 0 10px var(--hud-color);
+            background: rgba(0,0,0,0.8); padding: 10px;
+        }
+
+        .bottom-controls {
+            padding: 20px; text-align: center;
+            pointer-events: auto; /* מאפשר לחיצה על הסליידר */
+            background: linear-gradient(0deg, black, transparent);
+        }
+
+        input[type=range] {
+            width: 80%; accent-color: var(--hud-color);
+        }
+
+        /* --- BOOT SCREEN --- */
+        #boot-screen {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: #000; z-index: 100;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            font-family: 'Courier New', Courier, monospace;
+        }
+        
+        .terminal-text { color: var(--hud-color); font-size: 0.9rem; margin-bottom: 5px; }
+        .blink { animation: blinker 1s linear infinite; }
+        @keyframes blinker { 50% { opacity: 0; } }
+
+        button.mil-btn {
+            background: var(--hud-color); color: black; border: none;
+            padding: 15px 40px; font-weight: bold; font-family: 'Share Tech Mono';
+            font-size: 1.2rem; cursor: pointer; margin-top: 20px;
+            clip-path: polygon(10% 0, 100% 0, 100% 80%, 90% 100%, 0 100%, 0 20%);
+        }
+        button.mil-btn:hover { background: white; }
+
+    </style>
+</head>
+<body>
+
+    <div id="boot-screen">
+        <div style="text-align:left; width: 300px;">
+            <div class="terminal-text">> CHECKING GPU......... [OK]</div>
+            <div class="terminal-text">> LOADING TENSORFLOW... [WAIT]</div>
+            <div class="terminal-text" id="loading-status">> CALIBRATING SENSORS..</div>
+        </div>
+        <button id="start-btn" class="mil-btn" style="display:none;" onclick="app.engage()">INITIALIZE SYSTEM</button>
+    </div>
+
+    <div id="viewport">
+        <video id="webcam" playsinline muted></video>
+        <div class="grid-overlay"></div>
+        <canvas id="output"></canvas>
+        
+        <div id="hud-layer">
+            <div class="top-panel">
+                <div class="data-block" id="timer-box">
+                    <div class="data-label">ROUND TIME</div>
+                    <div class="data-val" id="time-display">03:00</div>
+                </div>
+                <div class="data-block">
+                    <div class="data-label">STRIKES</div>
+                    <div class="data-val" id="score-display">0</div>
+                </div>
+            </div>
+
+            <div class="center-reticle">
+                <div id="status-msg">READY</div>
+            </div>
+
+            <div class="bottom-controls">
+                <label style="font-size: 0.8rem;">SENSITIVITY THRESHOLD</label><br>
+                <input type="range" min="10" max="100" value="50" id="sensitivity" oninput="app.updateSens(this.value)">
+                <div id="sens-val" style="font-size: 0.8rem; color: #aaa;">50%</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * MMA MILITARY TRAINER - GPU ACCELERATED
+         * Logic: Round Based System + Velocity Physics
+         */
+
+        class SoundSystem {
+            constructor() {
+                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+
+            playTone(freq, type, duration) {
+                if (this.ctx.state === 'suspended') this.ctx.resume();
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+                gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start();
+                osc.stop(this.ctx.currentTime + duration);
+            }
+
+            playHit() { this.playTone(150, 'sawtooth', 0.1); }
+            playBell() { this.playTone(600, 'square', 1.0); }
+            playAlert() { this.playTone(800, 'sine', 0.2); }
+        }
+
+        class RoundTimer {
+            constructor(ui) {
+                this.ui = ui;
+                this.state = 'PREPARE'; // ROUND, REST
+                this.timeLeft = 10;
+                this.roundLength = 180; // 3 דקות
+                this.restLength = 60; // דקה
+                this.interval = null;
+                this.sound = new SoundSystem();
+            }
+
+            start() {
+                this.interval = setInterval(() => this.tick(), 1000);
+            }
+
+            tick() {
+                this.timeLeft--;
+                this.ui.updateTimer(this.timeLeft, this.state);
+
+                if (this.timeLeft <= 0) {
+                    this.switchState();
+                }
+                
+                // 10 seconds warning
+                if (this.timeLeft <= 10 && this.timeLeft > 0) {
+                    this.sound.playAlert();
+                    this.ui.flashWarning();
+                }
+            }
+
+            switchState() {
+                this.sound.playBell();
+                if (this.state === 'ROUND') {
+                    this.state = 'REST';
+                    this.timeLeft = this.restLength;
+                    this.ui.setRestMode(true);
+                } else {
+                    this.state = 'ROUND';
+                    this.timeLeft = this.roundLength;
+                    this.ui.setRestMode(false);
+                }
+            }
+        }
+
+        class UIManager {
+            constructor() {
+                this.scoreEl = document.getElementById('score-display');
+                this.timerEl = document.getElementById('time-display');
+                this.msgEl = document.getElementById('status-msg');
+                this.timerBox = document.getElementById('timer-box');
+            }
+
+            updateScore(n) { this.scoreEl.innerText = n; }
+            
+            updateTimer(seconds, state) {
+                const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+                const s = (seconds % 60).toString().padStart(2, '0');
+                this.timerEl.innerText = `${m}:${s}`;
+                
+                if (state === 'PREPARE') this.msgEl.innerText = "PREPARE";
+                else if (state === 'REST') this.msgEl.innerText = "REST NOW";
+                else this.msgEl.innerText = "";
+            }
+
+            setRestMode(isRest) {
+                if (isRest) {
+                    this.timerBox.classList.add('rest-mode');
+                    document.body.style.borderColor = 'red';
+                } else {
+                    this.timerBox.classList.remove('rest-mode');
+                }
+            }
+
+            flashWarning() {
+                this.timerBox.style.background = '#ff3333';
+                setTimeout(() => this.timerBox.style.background = '', 200);
+            }
+        }
+
+        class App {
+            constructor() {
+                this.video = document.getElementById('webcam');
+                this.canvas = document.getElementById('output');
+                this.ctx = this.canvas.getContext('2d');
+                this.net = null;
+                this.running = false;
+                
+                // Physics Config
+                this.sensitivity = 50; 
+                this.lastX = { left: 0, right: 0 };
+                this.score = 0;
+                this.lastHit = 0;
+
+                this.ui = new UIManager();
+                this.timer = new RoundTimer(this.ui);
+                this.sound = new SoundSystem();
+            }
+
+            updateSens(val) {
+                this.sensitivity = val;
+                document.getElementById('sens-val').innerText = val + "%";
+            }
+
+            async init() {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                        audio: false, video: { width: 640, height: 480, facingMode: 'user' }
+                    });
+                    this.video.srcObject = stream;
+                    
+                    // טעינת מודל כבד יותר לדיוק
+                    this.net = await posenet.load({
+                        architecture: 'MobileNetV1', outputStride: 16, multiplier: 0.75
+                    });
+
+                    this.video.onloadedmetadata = () => {
+                        this.canvas.width = 640; this.canvas.height = 480;
+                        document.querySelector('.terminal-text:last-child').innerText = "> SYSTEM READY.";
+                        document.getElementById('start-btn').style.display = 'block';
+                    };
+                } catch (e) {
+                    alert("ERROR: CAM ACCESS DENIED");
+                }
+            }
+
+            engage() {
+                document.getElementById('boot-screen').style.display = 'none';
+                this.video.play();
+                this.running = true;
+                this.sound.playBell();
+                this.timer.start();
+                this.loop();
+            }
+
+            async loop() {
+                if (!this.running) return;
+
+                const pose = await this.net.estimateSinglePose(this.video, { flipHorizontal: true });
+                this.ctx.clearRect(0, 0, 640, 480);
+
+                if (pose.score >= 0.2) {
+                    this.processCombat(pose.keypoints);
+                    this.drawHUD(pose.keypoints);
+                }
+
+                requestAnimationFrame(() => this.loop());
+            }
+
+            processCombat(keypoints) {
+                if (this.timer.state === 'REST') return; // לא סופר במנוחה
+
+                const left = keypoints.find(k => k.part === 'leftWrist');
+                const right = keypoints.find(k => k.part === 'rightWrist');
+                
+                if (!left || !right) return;
+
+                // חישוב מהירות (דלתא של תזוזה)
+                const speedL = Math.abs(left.position.x - this.lastX.left);
+                const speedR = Math.abs(right.position.x - this.lastX.right);
+                
+                this.lastX.left = left.position.x;
+                this.lastX.right = right.position.x;
+
+                // נוסחת הכוח: מהירות * רגישות
+                // ככל שהסליידר יותר גבוה (100) -> הרגישות יורדת (צריך יותר כוח)
+                const threshold = 10 + (this.sensitivity / 2);
+
+                if (Date.now() - this.lastHit > 300) { // Cooldown
+                    if (speedL > threshold || speedR > threshold) {
+                        this.registerHit();
+                    }
+                }
+            }
+
+            registerHit() {
+                this.score++;
+                this.lastHit = Date.now();
+                this.ui.updateScore(this.score);
+                this.sound.playHit();
+                
+                // אפקט ויזואלי של פגיעה
+                this.ctx.fillStyle = 'rgba(0, 255, 65, 0.3)';
+                this.ctx.fillRect(0,0,640,480);
+            }
+
+            drawHUD(keypoints) {
+                // ציור כוונת על הידיים
+                const drawTarget = (pt) => {
+                    if (pt.score > 0.5) {
+                        this.ctx.strokeStyle = '#00ff41';
+                        this.ctx.lineWidth = 2;
+                        this.ctx.strokeRect(pt.position.x - 20, pt.position.y - 20, 40, 40);
+                        
+                        // קו מהירות
+                        this.ctx.beginPath();
+                        this.ctx.moveTo(pt.position.x, pt.position.y);
+                        this.ctx.lineTo(pt.position.x, pt.position.y + 30);
+                        this.ctx.stroke();
+                    }
+                };
+
+                keypoints.forEach(k => {
+                    if (k.part === 'leftWrist' || k.part === 'rightWrist') drawTarget(k);
+                });
+            }
+        }
+
+        const app = new App();
+        window.onload = () => app.init();
+
+    </script>
+</body>
+</html>
